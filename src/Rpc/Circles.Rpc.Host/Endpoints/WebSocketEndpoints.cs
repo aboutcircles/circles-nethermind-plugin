@@ -27,11 +27,11 @@ public static class WebSocketEndpoints
         Settings settings,
         ILogger<Program> logger)
     {
-        var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var clientIp = ProxyCallLog.ClientIp(context);
 
         if (!context.WebSockets.IsWebSocketRequest)
         {
-            logger.LogWarning("Rejected non-WebSocket request from {RemoteIp}", remoteIp);
+            logger.LogWarning("Rejected non-WebSocket request from {ClientIp}", clientIp);
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await context.Response.WriteAsync("WebSocket request expected.");
             return;
@@ -44,20 +44,20 @@ public static class WebSocketEndpoints
             if (cap > 0 && active > cap)
             {
                 logger.LogWarning(
-                    "Rejected WebSocket session from {RemoteIp}: concurrent session cap of {Cap} reached",
-                    remoteIp, cap);
+                    "Rejected WebSocket session from {ClientIp}: concurrent session cap of {Cap} reached",
+                    clientIp, cap);
                 context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                 await context.Response.WriteAsync("Too many concurrent WebSocket sessions.");
                 return;
             }
 
-            logger.LogInformation("WebSocket session started from {RemoteIp}", remoteIp);
+            logger.LogInformation("WebSocket session started from {ClientIp}", clientIp);
             using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
 
             await using var session = new WebSocketSession(webSocket, circlesSvc, nethermindProxy, settings, logger);
             await session.RunAsync(context.RequestAborted);
 
-            logger.LogInformation("WebSocket session ended for {RemoteIp}", remoteIp);
+            logger.LogInformation("WebSocket session ended for {ClientIp}", clientIp);
         }
         finally
         {
