@@ -25,7 +25,7 @@ public static class ProxyCallLog
     /// is reachable only on the Docker network, so the first entry is the real client.
     /// In-network callers send no header and get the TCP peer.
     ///
-    /// Not used for rate limiting: <see cref="RpcRateLimiter"/> keeps its own key.
+    /// Also the key of <see cref="RpcRateLimiter"/>.
     /// </summary>
     public static string ClientIp(HttpContext context)
     {
