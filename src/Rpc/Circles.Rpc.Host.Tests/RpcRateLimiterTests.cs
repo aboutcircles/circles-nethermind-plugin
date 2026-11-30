@@ -1,3 +1,6 @@
+using System.Net;
+using Microsoft.AspNetCore.Http;
+
 namespace Circles.Rpc.Host.Tests;
 
 /// <summary>
@@ -105,5 +108,41 @@ public class RpcRateLimiterTests
         var limiter = new RpcRateLimiter(tokensPerSecond: 10, burstLimit: 10);
         limiter.Dispose();
         Assert.DoesNotThrow(() => limiter.Dispose());
+    }
+
+    // ── Key by client, not by TCP peer ─────────────────────────────────────
+
+    // Behind Caddy every public request arrives from Caddy's container address, so a
+    // limiter keyed on the TCP peer gives all clients of a node one shared bucket.
+    private static DefaultHttpContext Request(string tcpPeer, string? forwardedFor = null)
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Connection.RemoteIpAddress = IPAddress.Parse(tcpPeer);
+        if (forwardedFor != null) ctx.Request.Headers["X-Forwarded-For"] = forwardedFor;
+        return ctx;
+    }
+
+    [Test]
+    public void TryAcquire_ClientsBehindOneProxy_GetSeparateBuckets()
+    {
+        using var limiter = new RpcRateLimiter(tokensPerSecond: 1, burstLimit: 2);
+
+        // One client drains its bucket through the proxy
+        Assert.That(limiter.TryAcquire(Request("172.18.0.11", "35.210.155.84"), permits: 2), Is.True);
+        Assert.That(limiter.TryAcquire(Request("172.18.0.11", "35.210.155.84")), Is.False);
+
+        // Another client through the same proxy is not affected
+        Assert.That(limiter.TryAcquire(Request("172.18.0.11", "203.0.113.7")), Is.True);
+    }
+
+    [Test]
+    public void TryAcquire_NoForwardedFor_KeysOnTcpPeer()
+    {
+        using var limiter = new RpcRateLimiter(tokensPerSecond: 1, burstLimit: 1);
+
+        // In-network callers send no X-Forwarded-For and are keyed by their own address
+        Assert.That(limiter.TryAcquire(Request("172.18.0.20")), Is.True);
+        Assert.That(limiter.TryAcquire(Request("172.18.0.20")), Is.False);
+        Assert.That(limiter.TryAcquire(Request("172.18.0.21")), Is.True);
     }
 }

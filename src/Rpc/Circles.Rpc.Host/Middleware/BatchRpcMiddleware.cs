@@ -124,12 +124,12 @@ public static class BatchRpcMiddleware
                             return;
                         }
 
-                        // Per-IP rate limit: batch costs N tokens (one per item).
+                        // Per-client rate limit: batch costs N tokens (one per item).
                         // Checked before any processing to fail fast on abusive callers.
-                        if (!rpcRateLimiter.TryAcquire(remoteIp, batchLen))
+                        if (!rpcRateLimiter.TryAcquire(context, batchLen))
                         {
                             RpcMetrics.RateLimitedTotal.Inc();
-                            logger.LogWarning("Rate limited batch ({BatchSize} items) from {RemoteIp}", batchLen, remoteIp);
+                            logger.LogWarning("Rate limited batch ({BatchSize} items) from {ClientIp}", batchLen, clientIp);
                             context.Response.StatusCode = 429;
                             context.Response.ContentType = "application/json";
                             await JsonSerializer.SerializeAsync(context.Response.Body, new JsonRpcErrorResponse

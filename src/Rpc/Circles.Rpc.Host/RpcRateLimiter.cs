@@ -47,6 +47,15 @@ public sealed class RpcRateLimiter : IDisposable
     }
 
     /// <summary>
+    /// Try to acquire <paramref name="permits"/> tokens for the client that sent the request.
+    /// The key is <see cref="ProxyCallLog.ClientIp"/>, not the TCP peer: behind Caddy every
+    /// public request arrives from Caddy's container address, and keying on that put all
+    /// public clients of a node into one bucket, so one busy client got everyone else 429s.
+    /// </summary>
+    public bool TryAcquire(HttpContext context, int permits = 1) =>
+        TryAcquire(ProxyCallLog.ClientIp(context), permits);
+
+    /// <summary>
     /// Try to acquire <paramref name="permits"/> tokens for the given IP.
     /// Returns true if allowed, false if rate-limited (caller should return 429).
     /// </summary>
