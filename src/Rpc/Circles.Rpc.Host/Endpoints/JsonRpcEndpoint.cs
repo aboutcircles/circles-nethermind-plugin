@@ -33,8 +33,8 @@ public static class JsonRpcEndpoint
 
             var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-            // Per-IP rate limit: single request costs 1 token
-            if (!rpcRateLimiter.TryAcquire(remoteIp))
+            // Per-client rate limit: single request costs 1 token
+            if (!rpcRateLimiter.TryAcquire(context))
             {
                 RpcMetrics.RateLimitedTotal.Inc();
                 return Results.Json(new JsonRpcErrorResponse
