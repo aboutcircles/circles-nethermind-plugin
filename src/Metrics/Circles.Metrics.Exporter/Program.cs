@@ -25,10 +25,6 @@ builder.Services.AddHttpClientUserAgent();
 builder.Services.AddHttpClient<PriceService>();
 builder.Services.AddSingleton<PriceService>();
 
-// Balancer V3 pricing (market-based, fallback for CoinGecko)
-builder.Services.AddHttpClient<BalancerPriceService>();
-builder.Services.AddSingleton<BalancerPriceService>();
-
 // Price cache in PostgreSQL (cache-through pattern)
 builder.Services.AddSingleton(sp =>
     new PriceCacheRepository(connectionString, sp.GetRequiredService<ILogger<PriceCacheRepository>>()));
@@ -89,11 +85,6 @@ builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
-// Wire up Balancer fallback into PriceService (avoids circular DI)
-var priceService = app.Services.GetRequiredService<PriceService>();
-var balancerService = app.Services.GetRequiredService<BalancerPriceService>();
-priceService.SetBalancerPriceService(balancerService);
-
 // Health check endpoints
 app.MapHealthChecks("/health");
 app.MapGet("/ready", () => Results.Ok("Ready"));
@@ -101,8 +92,9 @@ app.MapGet("/ready", () => Results.Ok("Ready"));
 // Prometheus metrics endpoint
 app.MapMetrics();
 
-// Pricing API endpoint (cache-through: PG → Balancer/CoinGecko → PG)
-app.MapGet("/pricing", async (string? date, PriceCacheRepository priceCache, BalancerPriceService balancer, PriceService prices, ILogger<Program> logger, CancellationToken ct) =>
+// Pricing API endpoint: serves the daily prices cached in PG. The only live source was
+// the Balancer V3 API, which Balancer shut down, so a day that is not cached is unavailable.
+app.MapGet("/pricing", async (string? date, PriceCacheRepository priceCache, ILogger<Program> logger, CancellationToken ct) =>
 {
     DateOnly targetDate;
     if (string.IsNullOrEmpty(date))
@@ -139,58 +131,18 @@ app.MapGet("/pricing", async (string? date, PriceCacheRepository priceCache, Bal
         });
     }
 
-    // Step 2: Fetch price from Balancer
-    var isToday = targetDate == DateOnly.FromDateTime(DateTime.UtcNow);
-    var scrcXdai = isToday
-        ? await balancer.GetScrcXdaiPriceAsync(ct)
-        : await balancer.GetHistoricScrcXdaiPriceAsync(targetDate, ct);
-
-    if (scrcXdai <= 0)
-    {
-        var ts = new DateTimeOffset(targetDate.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-        return Results.Ok(new
-        {
-            date = targetDate.ToString("yyyy-MM-dd"),
-            scrc_xdai = 0.0,
-            conv_factor = BalancerPriceService.GetConvFactor(ts),
-            dcrc_xdai = 0.0,
-            xdai_eur = 0.0,
-            dcrc_eur = 0.0,
-            source = "unavailable",
-            cached = false,
-            message = "Balancer price unavailable for this date"
-        });
-    }
-
-    var timestamp = new DateTimeOffset(targetDate.ToDateTime(TimeOnly.Parse("12:00")), TimeSpan.Zero);
-    var convFactor = BalancerPriceService.GetConvFactor(timestamp);
-    var dcrcXdai = BalancerPriceService.ConvertScrcToDcrcPrice(scrcXdai, timestamp);
-
-    // Step 3: Fetch xDAI/EUR from CoinGecko
-    var xdaiEur = await prices.GetXdaiEurRateAsync(targetDate, ct);
-    var dcrcEur = xdaiEur > 0 ? dcrcXdai * xdaiEur : 0;
-    var source = isToday ? "balancer_live" : "balancer_historic";
-
-    // Step 4: Store in PG
-    try
-    {
-        await priceCache.UpsertAsync(targetDate, scrcXdai, convFactor, dcrcXdai, xdaiEur, dcrcEur, source, ct);
-    }
-    catch (Exception ex)
-    {
-        logger.LogWarning(ex, "Failed to cache price for {Date}", targetDate);
-    }
-
+    var ts = new DateTimeOffset(targetDate.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
     return Results.Ok(new
     {
         date = targetDate.ToString("yyyy-MM-dd"),
-        scrc_xdai = scrcXdai,
-        conv_factor = convFactor,
-        dcrc_xdai = dcrcXdai,
-        xdai_eur = xdaiEur,
-        dcrc_eur = dcrcEur,
-        source,
-        cached = false
+        scrc_xdai = 0.0,
+        conv_factor = PriceService.GetConvFactor(ts),
+        dcrc_xdai = 0.0,
+        xdai_eur = 0.0,
+        dcrc_eur = 0.0,
+        source = "unavailable",
+        cached = false,
+        message = "No cached price for this date"
     });
 });
 
@@ -202,20 +154,19 @@ app.MapGet("/", () => Results.Ok(new
     Endpoints = new[]
     {
         "/metrics - Prometheus metrics (KPIs + Liquidity + Trust Scores + Deployment)",
-        "/pricing?date=YYYY-MM-DD - CRC price lookup (cache-through: PG → Balancer/CoinGecko)",
+        "/pricing?date=YYYY-MM-DD - CRC price lookup (cached daily prices in PG)",
         "/health - Health check",
         "/ready - Readiness check"
     },
     Features = new[]
     {
         "Business KPIs (users, trusts, transfers, groups)",
-        "Liquidity monitoring (Balancer vault, group treasuries)",
-        "Drain detection (z-score anomaly detection)",
-        "Whale transfer tracking",
+        "Liquidity monitoring (group treasuries)",
+        "Drain detection (z-score anomaly detection on group treasuries)",
         "Trust score monitoring (distribution, anomalies, network health)",
         "Trust score history snapshots (daily, 90-day retention)",
         "Deployment status monitoring (multi-env RPC probing, no DB access needed)",
-        "CRC pricing API (Balancer V3 market price, PG cache, EUR conversion)"
+        "CRC pricing API (cached daily prices in PG)"
     }
 }));
 
