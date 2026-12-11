@@ -9,7 +9,7 @@ namespace Circles.Metrics.Exporter.Services;
 /// Configuration (appsettings.json or env vars):
 ///   "Deployment": {
 ///     "Environments": {
-///       "staging2": "https://staging.circlesubi.network",
+///       "staging": "https://rpc.staging.aboutcircles.com",
 ///       "prod": "https://rpc.aboutcircles.com"
 ///     }
 ///   }

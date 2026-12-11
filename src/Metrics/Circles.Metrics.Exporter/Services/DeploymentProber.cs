@@ -262,6 +262,13 @@ public class DeploymentProber
 
             var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
             var response = await _httpClient.PostAsync(rpcUrl, content, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                // A non-RPC answer (e.g. a 404 page) is not JSON; report the status instead of a parse error.
+                _logger.LogWarning("circles_tables at {Url} returned HTTP {StatusCode}", rpcUrl, (int)response.StatusCode);
+                return null;
+            }
+
             var body = await response.Content.ReadAsStringAsync(ct);
             var doc = JsonDocument.Parse(body);
 
