@@ -316,13 +316,13 @@ Organic Account = (Has Profile) AND (Has Incoming Trust) AND (Recent Activity)
 
 ### 10. Circles Liquidity Monitoring (`circles-liquidity.json`)
 
-**Purpose**: Monitor Balancer vault liquidity and group treasuries, detect drains via aggregate TVL changes, and track whale transfers.
+**Purpose**: Monitor group treasury collateral and detect drains via aggregate treasury TVL changes. Balancer shut down (pools withdrawal-only since 2026-10-30, V3 Vault paused 2026-11-30), so the Balancer vault, TVL, drain, sybil and whale series were removed.
 
 **Source Code**: `src/Metrics/Circles.Metrics.Exporter/Services/LiquidityCollectorService.cs`
 
-**Collection Interval**: 5 minutes (configurable via `Metrics:LiquidityCollectionIntervalSeconds`)
+**Collection Interval**: 6 minutes (configurable via `Metrics:LiquidityCollectionIntervalSeconds`)
 
-**Alert Strategy**: Uses **aggregate TVL monitoring** instead of per-token z-scores to reduce noise while catching real attacks. Individual token volatility is expected; aggregate drops indicate coordinated activity.
+**Alert Strategy**: Uses **aggregate TVL monitoring** across all group treasuries instead of per-group z-scores, to reduce noise while catching real drains.
 
 **Sections**:
 
@@ -330,58 +330,20 @@ Organic Account = (Has Profile) AND (Has Incoming Trust) AND (Recent Activity)
 
 | Panel | Metric | Description |
 |-------|--------|-------------|
-| Balancer TVL (CRC) | `circles_balancer_tvl_total` | Total value locked across all tokens |
 | Group Treasury TVL | `circles_group_treasury_tvl_total` | Total collateral across all groups |
-| Active Tokens | `circles_balancer_vault_tokens_count` | Distinct tokens with liquidity |
-| TVL Change (1h) | `circles_balancer_tvl_change_pct_1h` | Percentage change in total TVL |
-| Whale Transfers (1h) | `circles_whale_transfer_total` | Large transfers (>100 CRC) in last hour |
-
-#### Balancer Pool Liquidity
-
-| Panel | Metric | Description |
-|-------|--------|-------------|
-| Top 10 Tokens by Balance | `circles_balancer_vault_balance` | Per-token balance in vault |
-| Token Balances Over Time | `circles_balancer_vault_balance` | Historical balance trends |
-| Balancer Vault TVL Over Time | `circles_balancer_tvl_total` | Aggregate TVL history |
 
 #### TVL Change Monitoring (Primary Alert Source)
 
 | Panel | Metric | Description |
 |-------|--------|-------------|
-| TVL Change % (1 hour) | `circles_balancer_tvl_change_pct_1h`, `circles_group_treasury_tvl_change_pct_1h` | Percentage change in aggregate TVL |
+| TVL Change % (1 hour) | `circles_group_treasury_tvl_change_pct_1h` | Percentage change in aggregate treasury TVL |
 
 **TVL Alert Thresholds**:
 
 | Alert | Threshold | Severity |
 |-------|-----------|----------|
-| Balancer TVL Warning | -5% in 1h | warning |
-| Balancer TVL Critical | -10% in 1h | critical |
 | Group Treasury Warning | -10% in 1h | warning |
 | Group Treasury Critical | -20% in 1h | critical |
-
-#### Z-Score Analysis (Dashboard Only, No Alerts)
-
-Per-token z-scores are still collected for investigation but don't trigger alerts (too noisy with 600+ tokens).
-
-| Panel | Metric | Description |
-|-------|--------|-------------|
-| Z-Score by Token | `circles_balancer_vault_zscore_1h` | Statistical anomaly indicator |
-| Hourly Balance Change | `circles_balancer_vault_change_1h` | Per-token hourly delta |
-
-**Z-Score Interpretation** (for manual investigation):
-
-- `z > -1.0`: Normal activity
-- `-2.0 < z < -1.0`: Slightly elevated outflow
-- `-3.0 < z < -2.0`: Unusual outflow (2+ std devs)
-- `z < -3.0`: Severe anomaly (3+ std devs)
-
-#### Whale Transfers
-| Panel | Metric | Description |
-|-------|--------|-------------|
-| Whale Transfers by Direction | `circles_whale_transfer_total` | Count of deposits vs withdrawals |
-| Whale Transfer Volume | `circles_whale_transfer_volume` | Volume by direction |
-
-**Whale Threshold**: 100 CRC (1e20 wei)
 
 #### Group Treasuries
 | Panel | Metric | Description |
@@ -395,7 +357,7 @@ Per-token z-scores are still collected for investigation but don't trigger alert
 | Collection Duration | `circles_liquidity_collection_duration_seconds_total` | Time spent collecting metrics |
 | Collection Errors | `circles_liquidity_collection_errors_total` | Errors by metric type |
 
-**Use Case**: Security monitoring and early warning for liquidity pool drains or coordinated attacks.
+**Use Case**: Security monitoring and early warning for group treasury drains.
 
 ---
 
@@ -654,8 +616,8 @@ FROM indexed GROUP BY n
 | `circles_economic_actors_count` | - | Economic actor addresses with non-zero balance |
 
 **Infrastructure Addresses**:
-- Balancer V2 Vault: `0xba12222222228d8ba445958a75a0704d566bf2c8` (compromised Dec 2024, tracked for historical)
-- Balancer V3 Vault: `0xba1333333333a1ba1108e8412f11850a5c319ba9` (active)
+- Balancer V2 Vault: `0xba12222222228d8ba445958a75a0704d566bf2c8` (Balancer shut down; the vault still holds CRC)
+- Balancer V3 Vault: `0xba1333333333a1ba1108e8412f11850a5c319ba9` (paused 2026-11-30; still holds CRC)
 - Group treasury vaults (dynamically queried from `CrcV2_CreateVault` table)
 
 **Why Separate?**: Infrastructure addresses hold tokens for liquidity/collateral, not economic activity. Including them in inequality metrics (Gini) would skew results.
@@ -688,60 +650,23 @@ Liquidity metrics are collected by `LiquidityCollectorService` every 5 minutes f
 
 **Source Code**: `src/Metrics/Circles.Metrics.Exporter/Services/LiquidityCollectorService.cs`
 
-### Token Architecture: Balancer vs Group Treasuries
+### Group Treasuries
 
-Circles liquidity exists in two separate systems:
-
-```text
-┌─────────────────────────────────────────────────────────────────────┐
-│                        PERSONAL TOKENS                               │
-│  (Minted daily by humans, ERC1155 internally, can be ERC20-wrapped) │
-└──────────────────────────┬──────────────────────────────────────────┘
-                           │
-           ┌───────────────┴───────────────┐
-           ▼                               ▼
-┌─────────────────────────┐    ┌─────────────────────────────────────┐
-│     BALANCER VAULTS     │    │          GROUP TREASURIES           │
-│  (Liquidity Provision)  │    │     (Collateral for Group Tokens)   │
-├─────────────────────────┤    ├─────────────────────────────────────┤
-│ • ~600 personal tokens  │    │ • 42 groups                         │
-│ • ERC20-wrapped         │    │ • Personal tokens locked as         │
-│ • V2 vault (compromised)│    │   collateral when minting group     │
-│ • V3 vault (active)     │    │   tokens                            │
-│                         │    │ • Redeemable by burning group token │
-├─────────────────────────┤    ├─────────────────────────────────────┤
-│ Events:                 │    │ Events:                             │
-│ • Erc20WrapperTransfer  │    │ • CollateralLockedSingle/Batch      │
-│   (to/from vault)       │    │ • GroupRedeemCollateralReturn/Burn  │
-├─────────────────────────┤    ├─────────────────────────────────────┤
-│ Metric:                 │    │ Metric:                             │
-│ circles_balancer_tvl_*  │    │ circles_group_treasury_tvl_*        │
-└─────────────────────────┘    └─────────────────────────────────────┘
-```
-
-**Key Difference**: Group tokens are NOT in Balancer. When you lock personal tokens as collateral in a group treasury, you receive group tokens. The collateral stays in the treasury vault until redeemed.
-
-### Balancer Vault Metrics
-
-| Metric | Labels | Source Table | Purpose |
-|--------|--------|--------------|---------|
-| `circles_balancer_vault_balance` | `token_address`, `token_name` | `V_CrcV2_Erc20BalancerVaultBalance_1h` | Per-token balance in vault |
-| `circles_balancer_vault_balance_total` | - | Aggregated | Sum of all token balances |
-| `circles_balancer_vault_tokens_count` | - | Aggregated | Distinct tokens with liquidity |
+Personal tokens locked as collateral when minting group tokens stay in the group's treasury vault until redeemed by burning group tokens. Events: `CollateralLockedSingle/Batch` (in), `GroupRedeemCollateralReturn/Burn` (out). Metric family: `circles_group_treasury_*`.
 
 ### Why Statistical Anomaly Detection?
 
-Traditional threshold-based alerts (e.g., "alert if balance drops below X") fail for liquidity pools because:
+Traditional threshold-based alerts (e.g., "alert if balance drops below X") fail for group treasuries because:
 
-- **Different tokens have different scales**: A 1000 CRC drop is normal for high-volume tokens, critical for low-volume ones
-- **Normal variation differs**: Some tokens fluctuate wildly, others are stable
+- **Different groups have different scales**: A 1000 CRC drop is normal for a large treasury, critical for a small one
+- **Normal variation differs**: Some treasuries fluctuate widely, others are stable
 - **Static thresholds require constant tuning**: What's anomalous changes over time
 
-**Z-score based detection** solves this by measuring "how unusual is this compared to this token's normal behavior":
+**Z-score based detection** solves this by measuring "how unusual is this compared to this treasury's normal behavior":
 
 - Calculates mean and standard deviation of hourly changes over 30 days
 - Compares current change to that baseline
-- Normalizes across all tokens regardless of scale
+- Normalizes across all groups regardless of scale
 
 **Z-Score Interpretation**:
 
@@ -752,70 +677,17 @@ Traditional threshold-based alerts (e.g., "alert if balance drops below X") fail
 | -2.0 to -3.0 | Unusual outflow | ~2.5% | **Warning alert** |
 | < -3.0 | Severe anomaly | ~0.1% | **Critical alert** |
 
-A z-score of -3.0 means "if this token's behavior were random noise, we'd expect this level of outflow only 0.1% of the time."
+A z-score of -3.0 means "if this treasury's behavior were random noise, we'd expect this level of outflow only 0.1% of the time."
 
 ### Drain Detection Metrics (Z-Score Based)
 
 | Metric | Labels | Calculation | Purpose |
 |--------|--------|-------------|---------|
-| `circles_balancer_vault_change_1h` | `token_address` | Current - Previous hour | Hourly balance delta |
-| `circles_balancer_vault_zscore_1h` | `token_address` | `(change - mean) / stddev` | Statistical anomaly indicator |
-| `circles_balancer_vault_anomaly` | `token_address`, `severity` | `1` if z-score below threshold | Binary anomaly flag |
-| `circles_balancer_vault_drain_events_total` | `token_address`, `severity` | Counter | Cumulative anomaly count |
+| `circles_group_treasury_zscore` | `group_address`, `group_name` | `(change - mean) / stddev` | Statistical anomaly indicator |
+| `circles_group_treasury_anomaly` | `group_address`, `group_name`, `severity` | `1` if the multi-factor check trips | Binary anomaly flag |
+| `circles_group_treasury_drain_events_total` | `group_address`, `group_name`, `severity` | Counter | Cumulative anomaly count |
 
-**Z-Score Calculation**:
-```sql
-WITH hourly_changes AS (
-    SELECT "tokenAddress", "timestamp",
-           value - LAG(value) OVER (PARTITION BY "tokenAddress" ORDER BY "timestamp") as change
-    FROM "V_CrcV2_Erc20BalancerVaultBalance_1h"
-    WHERE "timestamp" > NOW() - interval '30 days'
-),
-stats AS (
-    SELECT "tokenAddress", AVG(change) as mean_change, STDDEV(change) as stddev_change
-    FROM hourly_changes WHERE change IS NOT NULL GROUP BY "tokenAddress"
-)
-SELECT (latest_change - mean_change) / stddev_change as z_score
-```
-
-**Thresholds**:
-
-- `z < -2.0`: Warning severity (unusual outflow)
-- `z < -3.0`: Critical severity (severe drain)
-
-#### Dashboard: Drain Events by Severity
-
-The `circles_balancer_vault_drain_events_total` metric is a **cumulative counter** (not a gauge). The Grafana panel shows:
-
-- **Y-axis**: Total anomaly events since collector started
-- **Stair-step pattern**: Counter increments when anomaly detected
-- **Colors by severity label**: warning (orange), critical (red)
-- **Counter resets**: Drops to 0 indicate service restarts
-
-This helps identify:
-
-- Frequency of anomalies over time
-- Whether anomalies cluster together (coordinated activity)
-- Historical pattern of drain events
-
-### Whale Transfer Metrics
-
-| Metric | Labels | Source Table | Purpose |
-|--------|--------|--------------|---------|
-| `circles_whale_transfer_total` | `token_address`, `direction` | `CrcV2_Erc20WrapperTransfer` | Count of large transfers |
-| `circles_whale_transfer_volume` | `token_address`, `direction` | `CrcV2_Erc20WrapperTransfer` | Volume of large transfers |
-| `circles_whale_transfer_last` | `token_address`, `from`, `to`, `direction` | `CrcV2_Erc20WrapperTransfer` | Most recent whale transfer |
-| `circles_whale_transfer_timestamp` | `token_address` | `CrcV2_Erc20WrapperTransfer` | Timestamp of last transfer |
-
-**Direction Labels**: `deposit` (to vault), `withdrawal` (from vault)
-
-**Whale Threshold**: 100 CRC (1e20 wei for 18-decimal tokens)
-
-**Balancer Vault Addresses**:
-| Vault | Address | Status |
-|-------|---------|--------|
-| V2 | `0xba12222222228d8ba445958a75a0704d566bf2c8` | Compromised (Dec 2024) - tracked for historical data |
-| V3 | `0xba1333333333a1ba1108e8412f11850a5c319ba9` | **Active** - current vault |
+Thresholds are configured under `Metrics:DrainDetection` (`ZScoreWarningThreshold` -3.0, `ZScoreCriticalThreshold` -4.0, plus `MinBalancePercentage`, `MinAbsoluteAmountCrc` and `RateAccelerationFactor` for critical).
 
 ### Group Treasury Metrics
 
@@ -823,6 +695,8 @@ This helps identify:
 |--------|--------|--------------|---------|
 | `circles_group_treasury_total` | `group_address`, `group_name` | `V_CrcV2_GroupVaultBalancesByToken` | Total collateral per group |
 | `circles_group_member_count` | `group_address`, `group_name` | `V_CrcV2_Groups` | Members per group |
+| `circles_group_treasury_tvl_total` | - | `V_CrcV2_GroupVaultBalancesByToken_1h` | Total collateral across all groups (CRC) |
+| `circles_group_treasury_tvl_change_{1h,15m}`, `_change_pct_{1h,15m}` | - | 1h view delta; 15m net collateral events | Aggregate TVL change |
 
 ### Collection Health Metrics
 
@@ -983,13 +857,10 @@ circles:suspicious_account_ratio:gauge
 - **15-minute window**: Fast detection of active attacks (higher thresholds)
 - **1-hour window**: Detection of coordinated drains (lower thresholds)
 
-With 600+ personal tokens in Balancer, per-token alerts generated ~4 critical/hour from normal volatility. Aggregate TVL drops indicate coordinated activity worth investigating.
-
 #### Rapid Drain Alerts (15-minute window)
 
 | Alert                      | Severity | Condition                 | Description           |
 |----------------------------|----------|---------------------------|-----------------------|
-| `BalancerRapidDrain`       | critical | TVL change < -10% in 15m  | Fast attack detection |
 | `GroupTreasuryRapidDrain`  | critical | TVL change < -15% in 15m  | Fast treasury drain   |
 
 **Detection Timeline**: With 5-minute collection + 2-minute `for` clause = **~7-12 minutes** to alert.
@@ -998,8 +869,6 @@ With 600+ personal tokens in Balancer, per-token alerts generated ~4 critical/ho
 
 | Alert | Severity | Condition | Description |
 |-------|----------|-----------|-------------|
-| `BalancerTvlDropWarning` | warning | TVL change < -5% in 1h | Moderate aggregate outflow |
-| `BalancerTvlDropCritical` | critical | TVL change < -10% in 1h | Significant outflow - possible attack |
 | `GroupTreasuryTvlDropWarning` | warning | TVL change < -10% in 1h | Moderate treasury outflow |
 | `GroupTreasuryTvlDropCritical` | critical | TVL change < -20% in 1h | Severe treasury outflow - investigate |
 
@@ -1007,7 +876,6 @@ With 600+ personal tokens in Balancer, per-token alerts generated ~4 critical/ho
 
 | Alert | Severity | Condition | Description |
 |-------|----------|-----------|-------------|
-| `WhaleActivitySpike` | info | >20 whale transfers/hour for 15m | High large transfer activity |
 | `GroupTreasuryLow` | info | <1 CRC with >10 members for 1h | Underfunded group |
 
 #### Collection Health Alerts

@@ -134,8 +134,7 @@ ASP.NET configuration keys (override with `__` separator as env vars):
 | `ConnectionStrings:CirclesDb` | required (`appsettings.json` ships a localhost default — override in production) | Main Circles indexer database. |
 | `ConnectionStrings:RepScoreDb` | unset | Reputation-score / blacklist database; rep_score metrics are disabled gracefully when missing. |
 | `Metrics:CollectionIntervalSeconds` | per `appsettings.json` | KPI collection cadence. |
-| `CoinGecko:ApiKey` | unset | Fiat pricing API key (falls back to Balancer GraphQL). |
-| `Balancer:ApiUrl` | `https://api-v3.balancer.fi/graphql` (hardcoded in `BalancerPriceService.cs`) | Balancer V3 GraphQL endpoint for SCRC pricing. |
+| `CoinGecko:ApiKey` | unset | Fiat pricing API key (falls back to the in-memory cache, then `Pricing:FallbackCrcPriceUsd`). |
 
 See `src/Metrics/Circles.Metrics.Exporter/README.md` and its
 `appsettings.json` for the full key set (RepScore thresholds, deployment

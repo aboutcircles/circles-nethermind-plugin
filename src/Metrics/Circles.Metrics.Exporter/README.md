@@ -15,7 +15,7 @@ A Prometheus metrics exporter for the Circles protocol on Gnosis Chain. Collects
 │             │                              │                     │
 │  ┌──────────▼──────────┐    ┌──────────────▼──────────────────┐ │
 │  │    KpiRepository     │    │     LiquidityRepository         │ │
-│  │  (Business metrics)  │    │  (Vault, treasuries, whales)    │ │
+│  │  (Business metrics)  │    │  (Group treasuries)             │ │
 │  └──────────┬──────────┘    └──────────────┬──────────────────┘ │
 │             │                              │                     │
 │             └──────────────┬───────────────┘                     │
@@ -36,29 +36,13 @@ A Prometheus metrics exporter for the Circles protocol on Gnosis Chain. Collects
 ## Features
 
 1. **Business KPIs** - User registrations, trusts, minting, transfers
-2. **Liquidity Monitoring** - Balancer vault balances, group treasuries
-3. **Drain Detection** - Z-score based anomaly detection for unusual outflows
-4. **Whale Tracking** - Large transfers (>100 CRC) to/from Balancer vault
+2. **Liquidity Monitoring** - Group treasury balances and aggregate treasury TVL
+3. **Drain Detection** - Z-score based anomaly detection for unusual treasury outflows
+
+Balancer shut down (pools withdrawal-only since 2026-10-30, V3 Vault paused 2026-11-30), so the
+Balancer vault, TVL, drain, sybil and whale metrics and the Balancer price fallback were removed.
 
 ## What Gets Tracked
-
-### Balancer Vault Liquidity
-
-The exporter tracks **ALL tokens with non-zero balance** in the Balancer vaults on Gnosis Chain:
-
-| Vault | Address | Status |
-|-------|---------|--------|
-| V2 | `0xba12222222228d8ba445958a75a0704d566bf2c8` | Compromised (Dec 2024) - tracked for historical data |
-| V3 | `0xba1333333333a1ba1108e8412f11850a5c319ba9` | **Active** - current vault |
-
-Data source: `V_CrcV2_Erc20BalancerVaultBalance_1h` (hourly snapshots)
-
-This includes:
-- Group CRC tokens (ERC20 wrappers)
-- Personal CRC tokens with liquidity
-- Any Circles token deposited to the vault
-
-The query LEFT JOINs to `V_CrcV2_Groups` to resolve token names for group tokens.
 
 ### Group Treasuries
 
@@ -77,15 +61,9 @@ Uses **z-score based statistical anomaly detection** comparing the current hourl
 z-score = (current_change - mean_change) / std_dev_change
 ```
 
-Thresholds:
-- `z < -2.0` → Warning (2+ standard deviations below normal)
-- `z < -3.0` → Critical (3+ std devs, ~0.1% probability under normal conditions)
-
-### Whale Transfers
-
-Tracks individual transfers **>100 CRC** (1e20 wei) to/from both Balancer vaults (V2 and V3).
-
-Data source: `CrcV2_Erc20WrapperTransfer` table
+Thresholds (`Metrics:DrainDetection`):
+- `z < -3.0` → Warning
+- `z < -4.0` plus a minimum share of the balance, a minimum CRC amount and a rate spike → Critical
 
 ## Configuration
 
@@ -151,17 +129,12 @@ Resource limits: 1 CPU, 512 MB RAM.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `circles_balancer_vault_balance` | Gauge | `token_address`, `token_name` | Per-token balance in vault |
-| `circles_balancer_vault_balance_total` | Gauge | - | Sum of all token balances |
-| `circles_balancer_vault_tokens_count` | Gauge | - | Distinct tokens with liquidity |
-| `circles_balancer_vault_change_1h` | Gauge | `token_address` | Hourly balance change |
-| `circles_balancer_vault_zscore_1h` | Gauge | `token_address` | Z-score of hourly change |
-| `circles_balancer_vault_anomaly` | Gauge | `token_address`, `severity` | 1 if anomaly detected |
-| `circles_balancer_vault_drain_events_total` | Counter | `token_address`, `severity` | Cumulative drain events |
 | `circles_group_treasury_total` | Gauge | `group_address`, `group_name` | Total collateral per group |
 | `circles_group_member_count` | Gauge | `group_address`, `group_name` | Members per group |
-| `circles_whale_transfer_total` | Counter | `token_address`, `direction` | Count of whale transfers |
-| `circles_whale_transfer_volume` | Counter | `token_address`, `direction` | Volume of whale transfers |
+| `circles_group_treasury_tvl_total` | Gauge | - | Total collateral across all groups (CRC) |
+| `circles_group_treasury_tvl_change_pct_1h` / `_15m` | Gauge | - | Aggregate treasury TVL change |
+| `circles_group_treasury_zscore` | Gauge | `group_address`, `group_name` | Z-score of hourly treasury change |
+| `circles_group_treasury_anomaly` | Gauge | `group_address`, `group_name`, `severity` | 1 if anomaly detected |
 | `circles_liquidity_collection_duration_seconds_total` | Counter | - | Time spent collecting |
 | `circles_liquidity_collection_errors_total` | Counter | `metric` | Errors by type |
 
@@ -210,7 +183,6 @@ Prometheus is pre-configured to scrape `metrics-exporter:9100`.
 
 | View | Purpose |
 |------|---------|
-| `V_CrcV2_Erc20BalancerVaultBalance_1h` | Hourly Balancer vault snapshots |
 | `V_CrcV2_Groups` | Group metadata |
 | `V_CrcV2_GroupVaultBalancesByToken` | Group vault collateral |
 | `V_CrcV2_TrustRelations` | Active trust relationships |
@@ -225,8 +197,6 @@ Prometheus is pre-configured to scrape `metrics-exporter:9100`.
 
 See `docker/observability/prometheus-alerts-liquidity.yml` for Prometheus alert rules covering:
 
-- Drain detection (z-score thresholds)
-- Whale activity spikes
-- Large withdrawals
+- Group treasury TVL drops
 - Group treasury depletion
 - Collection health
