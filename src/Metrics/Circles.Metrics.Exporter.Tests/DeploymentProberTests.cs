@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Circles.Metrics.Exporter.Services;
 using Microsoft.Extensions.Logging;
 
@@ -26,6 +27,43 @@ public class DeploymentProberTests
         Assert.That(logger.Entries.Select(e => e.Exception), Has.All.Null);
         Assert.That(logger.Entries.Select(e => e.Message),
             Has.Some.EqualTo("circles_tables at https://catch-all.example returned HTTP 404"));
+    }
+
+    /// <summary>
+    /// A proxy can answer 200 with an HTML page. The prober must return null and log the parse error.
+    /// </summary>
+    [Test]
+    public async Task SuccessStatusWithANonJsonBodyReturnsNullAndLogsTheParseError()
+    {
+        var handler = new FixedHandler(HttpStatusCode.OK,
+            "<html><body>Welcome to nginx!</body></html>", "text/html");
+        var logger = new ListLogger<DeploymentProber>();
+        var prober = new DeploymentProber(new HttpClient(handler), logger);
+
+        var result = await prober.ProbeEnvironmentAsync("https://html.example", "staging", CancellationToken.None);
+
+        Assert.That(result, Is.Null);
+        Assert.That(logger.Entries, Has.Some.Matches<(LogLevel Level, string Message, Exception? Exception)>(e =>
+            e.Level == LogLevel.Warning && e.Exception is JsonException));
+    }
+
+    /// <summary>
+    /// A node without the Circles plugin answers 200 with a JSON-RPC error. The prober must return null
+    /// from the missing "result" check, not from a caught exception.
+    /// </summary>
+    [Test]
+    public async Task SuccessStatusWithAJsonRpcErrorReturnsNull()
+    {
+        var handler = new FixedHandler(HttpStatusCode.OK,
+            """{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"},"id":1}""",
+            "application/json");
+        var logger = new ListLogger<DeploymentProber>();
+        var prober = new DeploymentProber(new HttpClient(handler), logger);
+
+        var result = await prober.ProbeEnvironmentAsync("https://rpc.example", "staging", CancellationToken.None);
+
+        Assert.That(result, Is.Null);
+        Assert.That(logger.Entries.Select(e => e.Exception), Has.All.Null);
     }
 
     [Test]
