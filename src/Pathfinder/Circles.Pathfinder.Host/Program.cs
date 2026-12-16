@@ -111,8 +111,7 @@ builder.Logging.Configure(o =>
     o.ActivityTrackingOptions = ActivityTrackingOptions.TraceId |
                                 ActivityTrackingOptions.SpanId;
 });
-builder.Logging.SetMinimumLevel(LogLevel.Information);
-builder.Logging.AddFilter("Circles.Pathfinder.Host", LogLevel.Debug);
+PathfinderLogging.ApplyFilters(builder.Logging);
 
 // ─── OpenTelemetry tracing (opt-in via OTEL_EXPORTER_OTLP_ENDPOINT) ────────
 var otlpEndpoint = Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
