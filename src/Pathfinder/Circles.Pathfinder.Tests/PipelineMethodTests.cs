@@ -527,6 +527,77 @@ public class PipelineMethodTests
             "Router inflow equals Router outflow");
     }
 
+    [Test]
+    public void Router_OneAvatarSameTokenTwoGroups_OneAvatarToRouterEdge()
+    {
+        // A→Group1(TokenA) and A→Group2(TokenA) are distinct after aggregation
+        // (different groups). Both groups share the Router, so splitting both
+        // used to emit A→Router(TokenA) twice (NoDuplicateEdges).
+        var group2 = AddressIdPool.IdOf("0xdd17pipeline_group2");
+        var graph = MakeGraph(groups: new[] { Group1, group2 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Group1, TokenA, 1000) { Flow = 300, CurrentCapacity = 1000 },
+            new(A, group2, TokenA, 2000) { Flow = 200, CurrentCapacity = 2000 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+
+        Assert.That(result, Has.Count.EqualTo(3)); // A→Router, Router→Group1, Router→Group2
+        var avatarToRouter = result.Where(e => e.From == A && e.To == Router).ToList();
+        Assert.That(avatarToRouter, Has.Count.EqualTo(1), "A→Router(TokenA) must appear once");
+        Assert.That(avatarToRouter[0].Token, Is.EqualTo(TokenA));
+        Assert.That(avatarToRouter[0].Flow, Is.EqualTo(500), "flows into both groups are summed");
+        Assert.That(avatarToRouter[0].CurrentCapacity, Is.EqualTo(2000), "capacity merges like AggregateIdenticalEdges (max)");
+        Assert.That(result.Count(e => e.From == Router && e.To == Group1 && e.Flow == 300), Is.EqualTo(1));
+        Assert.That(result.Count(e => e.From == Router && e.To == group2 && e.Flow == 200), Is.EqualTo(1));
+        Assert.That(edges[0].Flow, Is.EqualTo(300), "input edges are not changed by the merge");
+    }
+
+    [Test]
+    public void Router_OneAvatarDifferentTokensTwoGroups_KeepSeparateAvatarToRouterEdges()
+    {
+        var group2 = AddressIdPool.IdOf("0xdd17pipeline_group2");
+        var graph = MakeGraph(groups: new[] { Group1, group2 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Group1, TokenA, 1000) { Flow = 300 },
+            new(A, group2, TokenB, 1000) { Flow = 200 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+
+        Assert.That(result, Has.Count.EqualTo(4));
+        Assert.That(result.Count(e => e.From == A && e.To == Router && e.Token == TokenA && e.Flow == 300), Is.EqualTo(1));
+        Assert.That(result.Count(e => e.From == A && e.To == Router && e.Token == TokenB && e.Flow == 200), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Router_InputAvatarToRouterEdge_MergesWithSplitEdge()
+    {
+        // An A→Router(TokenA) edge already in the input and the one the split of
+        // A→Group1(TokenA) creates have the same (from, to, token).
+        var graph = MakeGraph(groups: new[] { Group1 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Router, TokenA, 1000) { Flow = 100 },
+            new(A, Group1, TokenA, 1000) { Flow = 300 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+
+        var avatarToRouter = result.Where(e => e.From == A && e.To == Router && e.Token == TokenA).ToList();
+        Assert.That(avatarToRouter, Has.Count.EqualTo(1));
+        Assert.That(avatarToRouter[0].Flow, Is.EqualTo(400));
+        Assert.That(result.GroupBy(e => (e.From, e.To, e.Token)).Count(g => g.Count() > 1), Is.EqualTo(0));
+    }
+
     #endregion
 
     #region Helpers
