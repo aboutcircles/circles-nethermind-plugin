@@ -435,6 +435,98 @@ public class PipelineMethodTests
         Assert.That(result[3].From, Is.EqualTo(Group1)); // Group→C
     }
 
+    [Test]
+    public void Router_TwoAvatarsSameTokenSameGroup_OneRouterToGroupEdge()
+    {
+        // A→Group(TokenA) and B→Group(TokenA) are distinct after aggregation
+        // (different senders). Splitting both through the Router used to emit
+        // Router→Group(TokenA) twice, which the validator flags as NoDuplicateEdges.
+        var graph = MakeGraph(groups: new[] { Group1 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Group1, TokenA, 1000) { Flow = 300, CurrentCapacity = 1000 },
+            new(B, Group1, TokenA, 2000) { Flow = 200, CurrentCapacity = 2000 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+
+        Assert.That(result, Has.Count.EqualTo(3)); // A→Router, B→Router, Router→Group
+        Assert.That(result.Count(e => e.From == A && e.To == Router && e.Flow == 300), Is.EqualTo(1));
+        Assert.That(result.Count(e => e.From == B && e.To == Router && e.Flow == 200), Is.EqualTo(1));
+        var routerToGroup = result.Where(e => e.From == Router && e.To == Group1).ToList();
+        Assert.That(routerToGroup, Has.Count.EqualTo(1), "Router→Group(TokenA) must appear once");
+        Assert.That(routerToGroup[0].Token, Is.EqualTo(TokenA));
+        Assert.That(routerToGroup[0].Flow, Is.EqualTo(500), "flows of both senders are summed");
+        Assert.That(routerToGroup[0].CurrentCapacity, Is.EqualTo(2000), "capacity merges like AggregateIdenticalEdges (max)");
+    }
+
+    [Test]
+    public void Router_TwoAvatarsDifferentTokens_KeepSeparateRouterToGroupEdges()
+    {
+        var graph = MakeGraph(groups: new[] { Group1 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Group1, TokenA, 1000) { Flow = 300 },
+            new(B, Group1, TokenB, 1000) { Flow = 200 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+
+        Assert.That(result, Has.Count.EqualTo(4));
+        Assert.That(result.Count(e => e.From == Router && e.To == Group1 && e.Token == TokenA && e.Flow == 300), Is.EqualTo(1));
+        Assert.That(result.Count(e => e.From == Router && e.To == Group1 && e.Token == TokenB && e.Flow == 200), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Router_SameTokenTwoGroups_KeepSeparateRouterToGroupEdges()
+    {
+        var group2 = AddressIdPool.IdOf("0xdd17pipeline_group2");
+        var graph = MakeGraph(groups: new[] { Group1, group2 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Group1, TokenA, 1000) { Flow = 300 },
+            new(B, group2, TokenA, 1000) { Flow = 200 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+
+        Assert.That(result, Has.Count.EqualTo(4));
+        Assert.That(result.Count(e => e.From == Router && e.To == Group1 && e.Flow == 300), Is.EqualTo(1));
+        Assert.That(result.Count(e => e.From == Router && e.To == group2 && e.Flow == 200), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Router_ThreeSendersSameToken_NoDuplicateEdgesAndRouterConserves()
+    {
+        // Same shape as the production responses that logged NoDuplicateEdges:
+        // three senders deposit one token into one group through the Router.
+        var graph = MakeGraph(groups: new[] { Group1 });
+        graph.SetRouter(Router);
+
+        var edges = new List<FlowEdge>
+        {
+            new(A, Group1, TokenA, 1000) { Flow = 100 },
+            new(B, Group1, TokenA, 1000) { Flow = 100 },
+            new(C, Group1, TokenA, 1000) { Flow = 100 },
+        };
+
+        var result = _pathfinder.InsertRouterInTransfers(edges, graph);
+        var duplicates = result
+            .GroupBy(e => (e.From, e.To, e.Token))
+            .Count(g => g.Count() > 1);
+
+        Assert.That(duplicates, Is.EqualTo(0));
+        Assert.That(result.Where(e => e.From == Router).Sum(e => e.Flow),
+            Is.EqualTo(result.Where(e => e.To == Router).Sum(e => e.Flow)),
+            "Router inflow equals Router outflow");
+    }
+
     #endregion
 
     #region Helpers
