@@ -409,6 +409,110 @@ public class PropertyBasedTests
         }
     }
 
+    /// <summary>
+    /// Two holders of one token deposit it into one group: the response must
+    /// carry a single Router→Group edge for that token. Before the fix, the
+    /// Router split emitted it once per holder (HubContractValidator
+    /// NoDuplicateEdges, seen in production responses). Random graphs above
+    /// never build this shape: each avatar holds only its own token there.
+    /// </summary>
+    [Test]
+    public void TwoHoldersOfOneToken_DepositIntoOneGroup_NoDuplicateEdges()
+    {
+        // S pays K. K accepts only group G's token; G accepts only token C as
+        // collateral. A and B each hold C and accept S's token, so the flow is
+        // S→A and S→B (token S), A→G and B→G (token C), G→K (token G).
+        const string p = "0xee7d01";
+        int s = AddressIdPool.IdOf($"{p}{0:d34}");
+        int a = AddressIdPool.IdOf($"{p}{1:d34}");
+        int b = AddressIdPool.IdOf($"{p}{2:d34}");
+        int c = AddressIdPool.IdOf($"{p}{3:d34}");
+        int k = AddressIdPool.IdOf($"{p}{4:d34}");
+        int g = AddressIdPool.IdOf($"{p}a{0:d33}");
+        int r = AddressIdPool.IdOf($"{p}b{0:d33}");
+
+        var graph = new CapacityGraph();
+        foreach (var avatar in new[] { s, a, b, c, k })
+        {
+            graph.AddAvatar(avatar);
+            graph.RegisteredAvatarIds.Add(avatar);
+        }
+        graph.AddGroup(g);
+        graph.RegisteredAvatarIds.Add(g);
+        graph.SetRouter(r);
+        graph.RegisteredAvatarIds.Add(r);
+
+        graph.GroupTrustedTokens[g] = new HashSet<int> { c };
+        graph.TrustLookup = new Dictionary<int, HashSet<int>>
+        {
+            [s] = new() { s },
+            [a] = new() { a, s },
+            [b] = new() { b, s },
+            [c] = new() { c },
+            [k] = new() { k, g },
+            [g] = new() { c },
+            [r] = new() { c },
+        };
+
+        // Holdings: S holds its own token, A and B hold half as much of C each.
+        foreach (var (holder, token, amount) in new[]
+                 { (s, s, DefaultBalance), (a, c, DefaultBalance / 2), (b, c, DefaultBalance / 2) })
+        {
+            graph.AddTokenNode(token);
+            graph.AddCapacityEdge(holder, AddressIdPool.TokenPoolIdOf(token), token, amount);
+        }
+
+        // TokenPool → receiver per trust (the group's collateral edge included).
+        foreach (var (truster, tokens) in graph.TrustLookup)
+        {
+            if (graph.IsRouter(truster)) continue;
+            foreach (var token in tokens)
+            {
+                int pool = AddressIdPool.TokenPoolIdOf(token);
+                if (graph.Nodes.ContainsKey(pool))
+                    graph.AddCapacityEdge(pool, truster, token, long.MaxValue);
+            }
+        }
+
+        // Group mint: G → K in G's token.
+        graph.AddCapacityEdge(g, k, g, long.MaxValue);
+
+        var request = new FlowRequest
+        {
+            Source = AddressIdPool.StringOf(s),
+            Sink = AddressIdPool.StringOf(k),
+        };
+        var result = new V2Pathfinder().ComputeMaxFlowWithPath(
+            graph, request, CirclesConverter.BlowUpToUInt256(DefaultBalance));
+
+        string A = AddressIdPool.StringOf(a), B = AddressIdPool.StringOf(b);
+        string C = AddressIdPool.StringOf(c), G = AddressIdPool.StringOf(g);
+        string R = AddressIdPool.StringOf(r);
+        bool Has(string from, string to) => result.Transfers.Any(t =>
+            t.From.Equals(from, StringComparison.OrdinalIgnoreCase) &&
+            t.To.Equals(to, StringComparison.OrdinalIgnoreCase) &&
+            t.TokenOwner.Equals(C, StringComparison.OrdinalIgnoreCase));
+
+        // Precondition: the solver used both holders, so the bug shape is present.
+        Assert.That(Has(A, R) && Has(B, R), Is.True,
+            "expected A→Router and B→Router in token C; the test graph no longer exercises two holders");
+
+        Assert.That(result.Transfers.Count(t =>
+                t.From.Equals(R, StringComparison.OrdinalIgnoreCase) &&
+                t.To.Equals(G, StringComparison.OrdinalIgnoreCase) &&
+                t.TokenOwner.Equals(C, StringComparison.OrdinalIgnoreCase)),
+            Is.EqualTo(1), "Router→Group in token C must appear once");
+
+        var duplicates = result.Transfers
+            .GroupBy(t => (t.From.ToLowerInvariant(), t.To.ToLowerInvariant(), t.TokenOwner.ToLowerInvariant()))
+            .Where(g => g.Count() > 1)
+            .Select(g => $"{g.Key} x{g.Count()}")
+            .ToList();
+
+        Assert.That(duplicates, Is.Empty,
+            $"Duplicate edges in response:\n{string.Join("\n", duplicates)}");
+    }
+
     #endregion
 
     #region Property: MaxFlow Bounded
