@@ -39,6 +39,14 @@ public partial class V2Pathfinder
 
         var result = new List<FlowEdge>();
 
+        // One Router → Group edge per (router, group, token). After aggregation,
+        // A→Group(T) and B→Group(T) are still two edges (different senders), and
+        // splitting each one used to emit Router→Group(T) twice: the same
+        // (from, to, token) in the response, flagged by NoDuplicateEdges and paid
+        // for in gas. Merging keeps the first edge's position; the mint sort puts
+        // every Avatar → Router edge before any Router → Group edge anyway.
+        var routerToGroup = new Dictionary<(int From, int To, int Token), FlowEdge>();
+
         foreach (var transfer in transfers)
         {
             // If this is Avatar → Group transfer, insert Router in between
@@ -58,11 +66,11 @@ public partial class V2Pathfinder
                 });
 
                 // Router → Group (same token)
-                result.Add(new FlowEdge(routerId, transfer.To, transfer.Token, transfer.InitialCapacity)
-                {
-                    Flow = transfer.Flow,
-                    CurrentCapacity = transfer.CurrentCapacity
-                });
+                AddOrMergeRouterToGroup(result, routerToGroup, routerId, transfer);
+            }
+            else if (capacityGraph.IsRouter(transfer.From) && capacityGraph.IsGroup(transfer.To))
+            {
+                AddOrMergeRouterToGroup(result, routerToGroup, transfer.From, transfer);
             }
             else
             {
@@ -72,6 +80,33 @@ public partial class V2Pathfinder
         }
 
         return result;
+    }
+
+    private static void AddOrMergeRouterToGroup(
+        List<FlowEdge> result,
+        Dictionary<(int From, int To, int Token), FlowEdge> routerToGroup,
+        int routerId,
+        FlowEdge transfer)
+    {
+        var key = (routerId, transfer.To, transfer.Token);
+        if (routerToGroup.TryGetValue(key, out var existing))
+        {
+            // Same merge rule as FlowGraph.AggregateIdenticalEdges.
+            existing.Flow = existing.Flow > long.MaxValue - transfer.Flow
+                ? long.MaxValue
+                : existing.Flow + transfer.Flow;
+            existing.CurrentCapacity = Math.Max(existing.CurrentCapacity, transfer.CurrentCapacity);
+            return;
+        }
+
+        // Always a new object: merging must not change the aggregated input edges.
+        var edge = new FlowEdge(routerId, transfer.To, transfer.Token, transfer.InitialCapacity)
+        {
+            Flow = transfer.Flow,
+            CurrentCapacity = transfer.CurrentCapacity
+        };
+        routerToGroup[key] = edge;
+        result.Add(edge);
     }
 
     /* ------------------------------------------------------------------------
